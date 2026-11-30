@@ -355,7 +355,7 @@ export class GlobeLOD {
     if (tile.terrainMetadata && tile.z < maxZooms.elevation) {
       const elevationRange = Math.max(0, tile.terrainMetadata.max - tile.terrainMetadata.min)
       // Measures vertical peak-to-valley error caused by coarse DEM resolution
-      const verticalGeometricError = elevationRange / 64
+      const verticalGeometricError = elevationRange / 32
       reliefError = toScreenSpace(verticalGeometricError)
     }
 

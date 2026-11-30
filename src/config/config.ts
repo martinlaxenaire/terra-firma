@@ -62,5 +62,6 @@ export const defaultTilesConfig: TerraFirmaBaseOptions = {
     dayIntensity: 0.25,
     nightIntensity: 0.5,
   },
+  defaultShading: 'Lambert',
   onIdle: () => {},
 }

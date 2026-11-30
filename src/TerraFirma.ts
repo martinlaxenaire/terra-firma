@@ -7,6 +7,8 @@ import {
   sRGBToLinear,
   DirectionalLight,
   BufferBinding,
+  AmbientLight,
+  LitMeshMaterialParams,
 } from 'gpu-curtains'
 import { GPUCameraRendererParams, LitMeshParameters } from 'gpu-curtains'
 import { GlobeOrbitControls, GlobeOrbitControlsBaseParams } from './controls/GlobeOrbitControls.js'
@@ -25,6 +27,7 @@ import { atmosphericConstants } from './shaders/chunks/atmospheric-constants.js'
 import { calculateAerialPerspective } from './shaders/chunks/calculate-aerial-perspective.js'
 import { getVertexAerialPerspective } from './shaders/chunks/get-vertex-aerial-perspective.js'
 import { applyLightingFeatures, declareLightingFeatures } from './shaders/chunks/apply-lighting-features.js'
+import TileMesh from './Tiles/TileMesh.js'
 
 export interface TerraFirmaBaseOptions extends TilesManagerBaseConfig {
   renderer?: Omit<
@@ -43,6 +46,8 @@ export interface TerraFirmaBaseOptions extends TilesManagerBaseConfig {
     dayIntensity?: number
     nightIntensity?: number
   }
+  defaultShading?: LitMeshMaterialParams['shading']
+  tileMeshesParams?: LitMeshParameters
 }
 
 export interface TerraFirmaOptions extends Omit<TerraFirmaBaseOptions, 'providers'> {
@@ -66,6 +71,7 @@ export default class TerraFirma {
 
   poi!: POI
 
+  ambient!: AmbientLight
   sun!: DirectionalLight
   sky: Sky | undefined
 
@@ -199,6 +205,8 @@ export default class TerraFirma {
       cameraOffset,
       fog,
     }
+
+    this.config.tileMeshesParams = TileMesh.patchTileMeshParams({ ...this.options.tileMeshesParams })
   }
 
   async setRenderer() {
@@ -239,6 +247,12 @@ export default class TerraFirma {
       camera: this.camera,
       element: this.renderer!.domElement!.element,
       ...this.config.controls,
+    })
+
+    this.ambient = new AmbientLight(this.renderer, {
+      intensity: 2.5,
+      // intensity: 0.45,
+      // color: new Vec3(74, 96, 133).divideScalar(255),
     })
 
     this.sun = new DirectionalLight(this.renderer, {
@@ -389,12 +403,11 @@ export default class TerraFirma {
     })
   }
 
-  /**
-   * Adds a custom mesh to the scene, lit by sun and atmosphere settings as are the tiles.
-   * @param params
-   * @returns
-   */
-  addLitMesh(params: Omit<LitMeshParameters, 'depthCompare'>): LitMesh {
+  get tileMeshes() {
+    return [...this.tilesManager.mapTilesManager?.mapTiles]?.map(([_key, mapTile]) => mapTile.tileMesh) ?? []
+  }
+
+  patchLitMeshParams(params: Omit<LitMeshParameters, 'depthCompare'>): Omit<LitMeshParameters, 'depthCompare'> {
     if (!params.material) {
       params.material = {
         additionalVaryings: [],
@@ -446,10 +459,10 @@ export default class TerraFirma {
 
     // fragment
     params.material.fragmentChunks.additionalContribution = `
-      ${params.material.fragmentChunks.additionalContribution ?? ''}
-
       ${declareLightingFeatures}
       ${applyLightingFeatures}
+
+      ${params.material.fragmentChunks.additionalContribution ?? ''}
       `
 
     // patch bindings
@@ -457,6 +470,21 @@ export default class TerraFirma {
       ...(params.bindings ?? []),
       ...[this.bindings.globe, this.bindings.colors, this.bindings.features],
     ]
+
+    if (!params.material.shading) {
+      params.material.shading = this.config.defaultShading ?? 'Unlit'
+    }
+
+    return params
+  }
+
+  /**
+   * Adds a custom mesh to the scene, lit by sun and atmosphere settings as are the tiles.
+   * @param params
+   * @returns
+   */
+  addLitMesh(params: Omit<LitMeshParameters, 'depthCompare'>): LitMesh {
+    params = this.patchLitMeshParams(params)
 
     const mesh = new LitMesh(this.renderer, {
       ...params,

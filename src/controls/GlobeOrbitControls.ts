@@ -12,8 +12,6 @@ const tempVec3 = new Vec3()
 const inverseQuat = new Quat()
 
 const WORLD_UP = new Vec3(0, 1, 0)
-const GLOBE_ROTATE_SENSITIVITY = 0.0005
-// const GLOBE_ROTATE_SENSITIVITY = 1
 const EPSILON = 0.00001
 
 type Camera = PerspectiveCamera | OrthographicCamera
@@ -604,17 +602,8 @@ export class GlobeOrbitControls {
   #rotateGlobe(deltaX: number, deltaY: number, height: number) {
     if (height <= 0) return
 
-    // const distance = this.camera.position.distance(this.globeTarget)
-    // const altitude = Math.max(0, distance - EARTH_RADIUS)
-    const distance = this.camera.position.distance(this.target)
-    const altitude = Math.max(0, distance)
-    const altitudeSensitivity = Math.max(1, altitude / 9_000)
-    const sensitivity = GLOBE_ROTATE_SENSITIVITY * altitudeSensitivity
-    // console.log(altitudeSensitivity, this.#distanceSensitivity, GLOBE_ROTATE_SENSITIVITY, 1 / EARTH_RADIUS)
-    // const sensitivity = (GLOBE_ROTATE_SENSITIVITY * Math.pow(this.#distanceSensitivity, 1.2)) / EARTH_RADIUS
-
-    // const altitudeRatio = altitude / EARTH_RADIUS
-    // const sensitivity = GLOBE_ROTATE_SENSITIVITY * Math.pow(1 + altitudeRatio, 10)
+    const distance = Math.max(0, this.camera.position.distance(this.target))
+    const sensitivity = (distance * 0.5) / EARTH_RADIUS
 
     const anglePerPixel = (2 * Math.PI * this.rotateSpeed * sensitivity) / height
 

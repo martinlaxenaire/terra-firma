@@ -12,9 +12,10 @@ window.addEventListener('load', async () => {
     // useWorkers: true,
     poi: POIs[DEFAULT_POI],
     // poi: everestConfig.camps[2].point,
+    // issoire
     // poi: {
-    //   latitude: 0,
-    //   longitude: 0,
+    //   latitude: 45.543,
+    //   longitude: 3.248,
     // },
     // poi: {
     //   latitude: -31.5372,
@@ -29,6 +30,90 @@ window.addEventListener('load', async () => {
     //   lights: false,
     // },
     // cameraOffset: { north: 2_500, west: 9_000, altitude: 1_500 },
+    // Jannu East
+    // poi: {
+    //   latitude: 27.688,
+    //   longitude: 88.0595,
+    // },
+    // cameraOffset: { north: 5_000, west: 4_000, altitude: -500 },
+    tileMeshesParams: {
+      material: {
+        fragmentChunks: {
+          additionalHead: `
+          // Screen-space anti-aliased contour lines using dpdx/dpdy
+          fn getContourLine(elevation: f32, interval: f32, pixelWidth: f32) -> f32 {
+            // Normalize elevation into contour cell units (1.0 = 100m)
+            let scaled = elevation / interval;
+
+            // Screen-space rate of change per pixel (prevents thick blobs on cliffs and jagged aliases on flats)
+            let deriv = length(vec2f(dpdx(scaled), dpdy(scaled)));
+
+            // Distance to the nearest 100m contour line (0.0 right on the line, 0.5 halfway between)
+            let distToLine = abs(fract(scaled + 0.5) - 0.5);
+
+            // Convert desired pixel thickness into normalized elevation space
+            let halfWidth = deriv * pixelWidth * 0.5;
+            let aa = deriv * 1.25;
+
+            // Anti-aliased line mask
+            let line = 1.0 - smoothstep(halfWidth, halfWidth + aa, distToLine);
+
+            // Fade out cleanly when contour lines become denser than ~3 pixels apart (far zoom / steep cliffs)
+            let densityFade = 1.0 - smoothstep(0.25, 0.5, deriv);
+
+            return line * densityFade;
+          }
+          `,
+          additionalContribution: `
+          let pixelElevation = fsInput.elevation;
+
+          // Only draw contours above sea level (elevation > 1.0m avoids shoreline noise at 0m)
+          // Minor contour every 100m (1.0px wide)
+          let minorContour = getContourLine(pixelElevation, 100.0, 1.0);
+
+          // Optional: Major index contour every 500m (7000m, 7500m, 8000m...) at 1.8px wide
+          let majorContour = getContourLine(pixelElevation, 500.0, 2.0);
+
+          let contourColor = vec3f(1.0, 0.95, 0.85); // Warm off-white / topographic ink
+          let lineStrength = max(minorContour * 0.35, majorContour * 0.7);
+
+          let baseContourColor = vec3(0.05);
+          // let baseContourColor = outputColor.rgb;
+
+          let countourLines = select(baseContourColor, contourColor, fsInput.elevation > 0.0);
+
+          let contour = vec4f(
+            mix(baseContourColor, countourLines, lineStrength),
+            outputColor.a
+          );
+
+          let screenCenter = params.resolution * 0.5;
+          let distFromCenter = distance(fsInput.position.xy, screenCenter);
+          // Define lens radius as a fraction of the smaller screen dimension (e.g., 25% to 40% radius)
+          let minScreenDim = sqrt(pow(params.resolution.x, 2.0) + pow(params.resolution.y, 2.0));
+
+          let maskSize = saturate(1.0 - contourEffect.maskSize);
+          let innerRadius = minScreenDim * maskSize * 0.5; // Full opacity inside 20% radius
+          let outerRadius = minScreenDim * maskSize * 0.6; // Smoothly fades to 0 at 38% radius
+          // Radial mask: 1.0 at screen center -> 0.0 outside outerRadius
+          let centerMask = 1.0 - smoothstep(innerRadius, outerRadius, distFromCenter);
+
+          outputColor = mix(contour, outputColor, centerMask);
+          `,
+        },
+      },
+      uniforms: {
+        contourEffect: {
+          visibility: ['fragment'],
+          struct: {
+            maskSize: {
+              type: 'f32',
+              value: 0,
+            },
+          },
+        },
+      },
+    },
   })
 
   await terraFirma.init()
@@ -42,7 +127,6 @@ window.addEventListener('load', async () => {
       geometry: sphereGeometry,
       material: {
         color: new Vec3(1, 0, 0),
-        shading: 'Unlit',
       },
     })
 
@@ -63,7 +147,6 @@ window.addEventListener('load', async () => {
       geometry: pathGeometry,
       material: {
         color: new Vec3(1, 0, 0),
-        shading: 'Unlit',
       },
     })
 
@@ -75,7 +158,6 @@ window.addEventListener('load', async () => {
         geometry: sphereGeometry,
         material: {
           color: new Vec3(0, 1, 0),
-          shading: 'Unlit',
         },
       })
 
@@ -155,15 +237,15 @@ window.addEventListener('load', async () => {
   //   },
   // })
 
-  // const testPoints = [
-  //   {
-  //     latitude: 27.987994,
-  //     longitude: 86.925043,
-  //   },
-  // ]
-  // const testPathPoints = Promise.all(testPoints.map((point) => terraFirma.getPoint3DPosition(point))).then((points) => {
-  //   points.forEach((point) => console.log(`new Vec3(${point.x}, ${point.y}, ${point.z}),`))
-  // })
+  const testPoints = [
+    {
+      latitude: 27.9812,
+      longitude: 86.92898,
+    },
+  ]
+  const testPathPoints = Promise.all(testPoints.map((point) => terraFirma.getPoint3DPosition(point))).then((points) => {
+    points.forEach((point) => console.log(`new Vec3(${point.x}, ${point.y}, ${point.z}),`))
+  })
 
   const gui = new GUI()
   //gui.close()
@@ -187,7 +269,18 @@ window.addEventListener('load', async () => {
     })
     .name('Show Everest route')
 
-  const dayCycleFolder = mapFolder.addFolder('Day/night')
+  mapFolder
+    .add({ maskEffect: 0 }, 'maskEffect', 0, 1, 0.01)
+    .onChange((value) => {
+      terraFirma.tileMeshes.forEach((tileMesh) => (tileMesh.mesh.uniforms.contourEffect.maskSize.value = value))
+    })
+    .name('Mask effect')
+
+  const lightingFolder = mapFolder.addFolder('Lighting')
+
+  lightingFolder.add(terraFirma.ambient, 'intensity', 0, 4, 0.1).name('Ambient intensity')
+
+  const dayCycleFolder = lightingFolder.addFolder('Day/night')
 
   dayCycleFolder
     .add({ useSunLight: terraFirma.config.useSunLight }, 'useSunLight')

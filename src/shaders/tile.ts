@@ -118,6 +118,30 @@ export const tileFs = /* wgsl */ `
     return normalize(radialNormal - east * dzdx - north * dzdy);
   }
 
+  // Screen-space anti-aliased contour lines using dpdx/dpdy
+  fn getContourLine(elevation: f32, interval: f32, pixelWidth: f32) -> f32 {
+    // Normalize elevation into contour cell units (1.0 = 100m)
+    let scaled = elevation / interval;
+
+    // Screen-space rate of change per pixel (prevents thick blobs on cliffs and jagged aliases on flats)
+    let deriv = length(vec2f(dpdx(scaled), dpdy(scaled)));
+
+    // Distance to the nearest 100m contour line (0.0 right on the line, 0.5 halfway between)
+    let distToLine = abs(fract(scaled + 0.5) - 0.5);
+
+    // Convert desired pixel thickness into normalized elevation space
+    let halfWidth = deriv * pixelWidth * 0.5;
+    let aa = deriv * 1.25;
+
+    // Anti-aliased line mask
+    let line = 1.0 - smoothstep(halfWidth, halfWidth + aa, distToLine);
+
+    // Fade out cleanly when contour lines become denser than ~3 pixels apart (far zoom / steep cliffs)
+    let densityFade = 1.0 - smoothstep(0.25, 0.5, deriv);
+
+    return line * densityFade;
+  }
+
   @fragment fn main(fsInput: VSOutput) -> @location(0) vec4f {
     if(params.globalOpacity < 0.1) {
       discard;
@@ -164,6 +188,41 @@ export const tileFs = /* wgsl */ `
     }
 
     outputColor.a *= params.globalOpacity;
+
+    let pixelElevation = fsInput.elevation;
+
+    // Only draw contours above sea level (elevation > 1.0m avoids shoreline noise at 0m)
+    // Minor contour every 100m (1.0px wide)
+    let minorContour = getContourLine(pixelElevation, 100.0, 1.0);
+
+    // Optional: Major index contour every 500m (7000m, 7500m, 8000m...) at 1.8px wide
+    let majorContour = getContourLine(pixelElevation, 500.0, 2.0);
+
+    let contourColor = vec3f(1.0, 0.95, 0.85); // Warm off-white / topographic ink
+    let lineStrength = max(minorContour * 0.35, majorContour * 0.7);
+
+    let baseColor = vec3(0.05);
+    // let baseColor = outputColor.rgb;
+
+    let countourLines = select(baseColor, contourColor, fsInput.elevation > 0.0);
+
+    let contour = vec4f(
+      mix(baseColor, countourLines, lineStrength),
+      outputColor.a
+    );
+
+    let screenCenter = params.resolution * 0.5;
+    let distFromCenter = distance(fsInput.position.xy, screenCenter);
+    // Define lens radius as a fraction of the smaller screen dimension (e.g., 25% to 40% radius)
+    let minScreenDim = sqrt(pow(params.resolution.x, 2.0) + pow(params.resolution.y, 2.0));
+
+    let maskSize = 0.85;
+    let innerRadius = minScreenDim * maskSize * 0.5; // Full opacity inside 20% radius
+    let outerRadius = minScreenDim * maskSize * 0.55; // Smoothly fades to 0 at 38% radius
+    // Radial mask: 1.0 at screen center -> 0.0 outside outerRadius
+    let centerMask = 1.0 - smoothstep(innerRadius, outerRadius, distFromCenter);
+
+    outputColor = mix(contour, outputColor, centerMask);
 
     return outputColor;
   }
