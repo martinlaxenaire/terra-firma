@@ -41,7 +41,7 @@ export const defaultTilesConfig: TerraFirmaBaseOptions = {
     colorSpace: 'srgb',
     lights: {
       maxAmbientLights: 1,
-      maxDirectionalLights: 1,
+      maxDirectionalLights: 2,
       maxPointLights: 0,
       maxSpotLights: 0,
     },

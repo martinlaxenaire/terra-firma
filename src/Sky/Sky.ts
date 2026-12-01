@@ -35,7 +35,7 @@ export class Sky {
           struct: {
             viewSamples: {
               type: 'u32',
-              value: 5,
+              value: 8,
             },
           },
         },

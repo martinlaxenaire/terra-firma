@@ -13,7 +13,6 @@ import {
 import * as tilebelt from '@mapbox/tilebelt'
 import { getTileBBoxCenterCoords } from '../utils/map.js'
 import { tilesGeometriesCache } from '../caches/tiles-geometries-cache.js'
-import { tileFs, tileVs } from '../shaders/tile.js'
 import TilesManager from '../TilesManager/TilesManager.js'
 import { EARTH_RADIUS, EARTH_CIRCUMFERENCE } from '../config/constants.js'
 import MapTile from './MapTile.js'
@@ -27,6 +26,7 @@ import { calculateAerialPerspective } from '../shaders/chunks/calculate-aerial-p
 import { getVertexAerialPerspective } from '../shaders/chunks/get-vertex-aerial-perspective.js'
 import { applyLightingFeatures, declareLightingFeatures } from '../shaders/chunks/apply-lighting-features.js'
 import TerraFirma from '../TerraFirma.js'
+import { getSphereEclipseFactor } from '../shaders/chunks/get-sphere-eclipse-factor.js'
 
 export interface TileMeshOptions {
   tilesManager: TilesManager
@@ -276,6 +276,7 @@ export default class TileMesh {
             ${params.material.fragmentChunks?.additionalHead ?? ''}
 
             ${elevationHelpers}
+            ${getSphereEclipseFactor}
 
             // Helper: Compute world-space terrain normal from Terrarium DEM texture
             fn getTerrainWorldNormal(
@@ -342,6 +343,15 @@ export default class TileMesh {
               // Fade out hillshade smoothly near the terminator so night side stays clean
               let reliefStrength = smoothstep(-0.05, 0.15, planetSunDot);
               finalHillshade = mix(1.0, hillshade, reliefStrength * 0.65);
+
+              let moonSlopeDelta = dot(terrainNormal, moonDir) - planetMoonDot;
+
+              let moonSoftSlope = smoothstep(-0.45, 0.45, moonSlopeDelta);
+              let moonHillshade = mix(0.72, 1.28, moonSoftSlope);
+
+              // Fade out hillshade smoothly near the terminator so night side stays clean
+              let moonReliefStrength = smoothstep(-0.05, 0.15, planetMoonDot);
+              finalMoonHillshade = mix(1.0, moonHillshade, moonReliefStrength * 0.65);
             }
 
             ${applyLightingFeatures}

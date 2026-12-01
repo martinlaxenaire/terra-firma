@@ -87,6 +87,11 @@ export const POIs = {
     latitude: 35.7602942,
     longitude: 76.6066447,
   },
+  jannuEast: {
+    name: 'Jannu East',
+    latitude: 27.688,
+    longitude: 88.0595,
+  },
   montBlanc: {
     name: 'Mont Blanc',
     latitude: 45.8326292,

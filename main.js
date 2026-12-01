@@ -5,6 +5,7 @@ import { tilesProviders } from './config/tiles-providers'
 import { TubeGeometry } from './src/geometries/TubeGeometry'
 import { ShaderPass, SphereGeometry, Vec3 } from 'gpu-curtains'
 import { everestConfig } from './config/everest-config'
+import { EARTH_RADIUS } from './src/config/constants'
 
 window.addEventListener('load', async () => {
   const terraFirma = new TerraFirma({
@@ -25,7 +26,11 @@ window.addEventListener('load', async () => {
     //   north: 0,
     //   altitude: 10_000_000,
     // },
-    // currentDate: new  Date('2026-06-21T12:00:00'),
+    // currentDate: new  Date('2026-06-21T12:00:00Z'),
+    // 2026 solar eclipse
+    // currentDate: new Date('2026-08-12T18:30:00Z'),
+    // 2026 moon eclipse
+    // currentDate: new Date('2026-03-03T11:33:00Z'),
     // renderer: {
     //   lights: false,
     // },
@@ -296,10 +301,12 @@ window.addEventListener('load', async () => {
     })
     .name('Use sun shadows')
 
+  const initialDate = terraFirma.options.currentDate ? new Date(terraFirma.options.currentDate) : undefined
+
   dayCycleFolder
     .add({ hourOffset: 0 }, 'hourOffset', -12, 12, 0.01)
     .onChange((value) => {
-      const now = new Date()
+      const now = initialDate ?? new Date()
       const newDate = new Date(now.getTime() + value * 60 * 60 * 1000)
       terraFirma.setCurrentDate(newDate)
     })

@@ -9,6 +9,7 @@ import {
   BufferBinding,
   AmbientLight,
   LitMeshMaterialParams,
+  Vec2,
 } from 'gpu-curtains'
 import { GPUCameraRendererParams, LitMeshParameters } from 'gpu-curtains'
 import { GlobeOrbitControls, GlobeOrbitControlsBaseParams } from './controls/GlobeOrbitControls.js'
@@ -18,7 +19,7 @@ import type { POI, TilesManagerBaseConfig, TilesManagerBaseOptions } from './Til
 
 // only for gui
 import { defaultTilesConfig } from './config/config.js'
-import { EARTH_RADIUS } from './config/constants.js'
+import { EARTH_RADIUS, MOON_RADIUS, SUN_RADIUS } from './config/constants.js'
 import { lonLatOffsetToWorld, lonLatToWorld } from './utils/earth-coordinates.js'
 import { TilesProviders } from './types/providers.js'
 import { GeographicCoordinates, GlobeOffset } from './types/geographic.js'
@@ -28,6 +29,8 @@ import { calculateAerialPerspective } from './shaders/chunks/calculate-aerial-pe
 import { getVertexAerialPerspective } from './shaders/chunks/get-vertex-aerial-perspective.js'
 import { applyLightingFeatures, declareLightingFeatures } from './shaders/chunks/apply-lighting-features.js'
 import TileMesh from './Tiles/TileMesh.js'
+import SolarSystem from './SolarSystem/SolarSystem.js'
+import { getSphereEclipseFactor } from './shaders/chunks/get-sphere-eclipse-factor.js'
 
 export interface TerraFirmaBaseOptions extends TilesManagerBaseConfig {
   renderer?: Omit<
@@ -73,7 +76,10 @@ export default class TerraFirma {
 
   ambient!: AmbientLight
   sun!: DirectionalLight
+  moon!: DirectionalLight
   sky: Sky | undefined
+
+  solarSystem!: SolarSystem
 
   bindings: {
     globe: BufferBinding
@@ -108,6 +114,9 @@ export default class TerraFirma {
 
     this.createMaterialBindings()
     this.setSky()
+    this.setSolarSystem()
+    this.sun.position.copy(this.solarSystem.sun.position)
+    this.moon.position.copy(this.solarSystem.moon.position)
 
     this.initTilesManager()
   }
@@ -250,12 +259,15 @@ export default class TerraFirma {
     })
 
     this.ambient = new AmbientLight(this.renderer, {
-      intensity: 2.5,
-      // intensity: 0.45,
-      // color: new Vec3(74, 96, 133).divideScalar(255),
+      intensity: 1.5,
     })
 
     this.sun = new DirectionalLight(this.renderer, {
+      // hard coded in aerial perspective and sky shaders
+      intensity: 0,
+    })
+
+    this.moon = new DirectionalLight(this.renderer, {
       // hard coded in aerial perspective and sky shaders
       intensity: 0,
     })
@@ -273,9 +285,25 @@ export default class TerraFirma {
           type: 'f32',
           value: EARTH_RADIUS,
         },
+        sunRadius: {
+          type: 'f32',
+          value: SUN_RADIUS,
+        },
+        moonRadius: {
+          type: 'f32',
+          value: MOON_RADIUS,
+        },
+        scaleFactor: {
+          type: 'f32',
+          value: 1,
+        },
         sunPosition: {
           type: 'vec3f',
           value: this.sun.position,
+        },
+        moonPosition: {
+          type: 'vec3f',
+          value: this.moon.position,
         },
         dayFogIntensity: {
           type: 'f32',
@@ -393,7 +421,7 @@ export default class TerraFirma {
     })
   }
 
-  setCamera({ position = this.camera.position, target = this.controls.target }: { position: Vec3; target: Vec3 }) {
+  setCamera({ position = this.camera.position, target = this.controls.target }: { position?: Vec3; target?: Vec3 }) {
     const up = target.clone().normalize()
 
     this.controls.reset({
@@ -458,6 +486,12 @@ export default class TerraFirma {
       `
 
     // fragment
+    params.material.fragmentChunks.additionalHead = `
+      ${getSphereEclipseFactor}
+
+      ${params.material.fragmentChunks.additionalHead ?? ''}
+      `
+
     params.material.fragmentChunks.additionalContribution = `
       ${declareLightingFeatures}
       ${applyLightingFeatures}
@@ -495,76 +529,25 @@ export default class TerraFirma {
     return mesh
   }
 
-  /**
-   * Calculates real-time Sun position in Earth-Centered Earth-Fixed (ECEF) space
-   * mapped to a standard Y-up 3D engine (like gpu-curtains).
-   *
-   * Coordinate Convention:
-   * +Y = North Pole (90° N)
-   * +Z = Prime Meridian at Equator (0° N, 0° E)
-   * +X = 90° East at Equator (0° N, 90° E)
-   */
-  getRealTimeSunPositionECEF(position = new Vec3(), date = new Date(), scaleFactor = 1_000_000) {
-    const rad = Math.PI / 180
-    const AU_IN_METERS = 149597870700
-
-    // 1. Julian Date & Centuries since J2000.0
-    const jd = date.getTime() / 86400000 + 2440587.5
-    const T = (jd - 2451545.0) / 36525.0
-
-    // 2. Solar Mean Longitude & Mean Anomaly
-    const L0 = (280.46646 + T * (36000.76983 + T * 0.0003032)) % 360
-    const M = (357.52911 + T * (35999.05029 - 0.0001537 * T)) % 360
-    const Mrad = M * rad
-
-    // 3. Equation of Center & True Ecliptic Longitude
-    const C =
-      (1.914602 - T * (0.004817 + 0.000014 * T)) * Math.sin(Mrad) +
-      (0.019993 - 0.000101 * T) * Math.sin(2 * Mrad) +
-      0.000289 * Math.sin(3 * Mrad)
-    const trueLongitude = (L0 + C) * rad
-
-    // 4. Sun Distance (scaled to avoid float32 jitter in shaders)
-    const eccentricity = 0.016708634 - T * (0.000042037 + 0.0000001267 * T)
-    const trueAnomaly = (M + C) * rad
-    const distanceAU = (1.000001018 * (1 - eccentricity * eccentricity)) / (1 + eccentricity * Math.cos(trueAnomaly))
-    const r = (distanceAU * AU_IN_METERS) / scaleFactor
-
-    // 5. Obliquity of the Ecliptic (Axial Tilt)
-    const obliquity = (23.439291 - T * 0.0130042) * rad
-
-    // 6. ECI (Earth-Centered Inertial) Coordinates
-    const xECI = r * Math.cos(trueLongitude)
-    const yECI = r * Math.cos(obliquity) * Math.sin(trueLongitude)
-    const zECI = r * Math.sin(obliquity) * Math.sin(trueLongitude)
-
-    // 7. Rotate by Greenwich Mean Sidereal Time (GMST) to get ECEF
-    const gmstDeg = 280.46061837 + 360.98564736629 * (jd - 2451545.0) + 0.000387933 * T * T - (T * T * T) / 38710000
-    const theta = (gmstDeg % 360) * rad
-
-    const cosT = Math.cos(theta)
-    const sinT = Math.sin(theta)
-
-    // ECEF in Astronomical Z-Up (X = Prime Meridian, Y = 90°E, Z = North Pole)
-    const xECEF = xECI * cosT + yECI * sinT
-    const yECEF = -xECI * sinT + yECI * cosT
-    const zECEF = zECI
-
-    // 8. Map to gpu-curtains Y-Up World Space (+Y = North, +Z = Prime Meridian, +X = 90°E)
-    return position.set(yECEF, zECEF, xECEF)
-  }
-
   setSky() {
-    this.config.currentDate = new Date()
-    this.getRealTimeSunPositionECEF(this.sun.position, this.options.currentDate ?? this.config.currentDate)
+    this.config.currentDate = new Date(new Date().getTime())
     this.sky = new Sky(this)
     this.useSky(this.options.useSky)
+  }
+
+  setSolarSystem() {
+    this.solarSystem = new SolarSystem(this)
+    this.sun.position.copy(this.solarSystem.sun.position)
+    this.moon.position.copy(this.solarSystem.moon.position)
+    this.bindings.globe.inputs.scaleFactor.value = this.solarSystem.scaleFactor
   }
 
   setCurrentDate(date = new Date()) {
     this.options.currentDate = date
     this.config.currentDate = date
-    this.getRealTimeSunPositionECEF(this.sun.position, this.config.currentDate)
+    this.solarSystem?.update(this.config.currentDate)
+    this.sun.position.copy(this.solarSystem.sun.position)
+    this.moon.position.copy(this.solarSystem.moon.position)
   }
 
   useSunLight(useSunLight = true) {
@@ -600,7 +583,9 @@ export default class TerraFirma {
   render() {
     if (!this.options.currentDate && this.sun) {
       this.config.currentDate = new Date()
-      this.getRealTimeSunPositionECEF(this.sun.position, this.config.currentDate)
+      this.solarSystem?.update(this.config.currentDate)
+      this.sun.position.copy(this.solarSystem.sun.position)
+      this.moon.position.copy(this.solarSystem.moon.position)
     }
 
     if (this.tilesManager) {
@@ -623,6 +608,7 @@ export default class TerraFirma {
     this.customMeshes = []
 
     this.sky?.destroy()
+    this.solarSystem?.destroy()
     this.renderer.destroy()
     this.deviceManager.destroy()
   }
