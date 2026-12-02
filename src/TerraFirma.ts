@@ -582,7 +582,7 @@ export default class TerraFirma {
 
   render() {
     if (!this.options.currentDate && this.sun) {
-      this.config.currentDate = new Date()
+      this.config.currentDate = new Date(new Date().getTime())
       this.solarSystem?.update(this.config.currentDate)
       this.sun.position.copy(this.solarSystem.sun.position)
       this.moon.position.copy(this.solarSystem.moon.position)

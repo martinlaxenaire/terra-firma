@@ -3,11 +3,28 @@ import TerraFirma from './src/TerraFirma'
 import { POIs, DEFAULT_POI } from './config/poi'
 import { tilesProviders } from './config/tiles-providers'
 import { TubeGeometry } from './src/geometries/TubeGeometry'
-import { ShaderPass, SphereGeometry, Vec3 } from 'gpu-curtains'
+import { BufferBinding, ShaderPass, SphereGeometry, Vec3 } from 'gpu-curtains'
 import { everestConfig } from './config/everest-config'
 import { EARTH_RADIUS } from './src/config/constants'
 
 window.addEventListener('load', async () => {
+  const contourBinding = new BufferBinding({
+    label: 'ContourEffect',
+    name: 'contourEffect',
+    visibility: ['fragment'],
+    bindingType: 'uniform',
+    struct: {
+      maskSize: {
+        type: 'f32',
+        value: 0,
+      },
+      minorContourDistance: {
+        type: 'f32',
+        value: 100,
+      },
+    },
+  })
+
   const terraFirma = new TerraFirma({
     container: '#canvas',
     // useWorkers: true,
@@ -26,9 +43,11 @@ window.addEventListener('load', async () => {
     //   north: 0,
     //   altitude: 10_000_000,
     // },
-    // currentDate: new  Date('2026-06-21T12:00:00Z'),
+    // currentDate: new Date('2026-06-21T12:00:00Z'),
     // 2026 solar eclipse
     // currentDate: new Date('2026-08-12T18:30:00Z'),
+    // 2027 solar eclipse
+    // currentDate: new Date('2027-08-02T10:00:00Z'),
     // 2026 moon eclipse
     // currentDate: new Date('2026-03-03T11:33:00Z'),
     // renderer: {
@@ -74,16 +93,16 @@ window.addEventListener('load', async () => {
 
           // Only draw contours above sea level (elevation > 1.0m avoids shoreline noise at 0m)
           // Minor contour every 100m (1.0px wide)
-          let minorContour = getContourLine(pixelElevation, 100.0, 1.0);
+          let minorContour = getContourLine(pixelElevation, contourEffect.minorContourDistance, 1.0);
 
           // Optional: Major index contour every 500m (7000m, 7500m, 8000m...) at 1.8px wide
-          let majorContour = getContourLine(pixelElevation, 500.0, 2.0);
+          let majorContour = getContourLine(pixelElevation, contourEffect.minorContourDistance * 5.0, 2.0);
 
           let contourColor = vec3f(1.0, 0.95, 0.85); // Warm off-white / topographic ink
           let lineStrength = max(minorContour * 0.35, majorContour * 0.7);
 
-          let baseContourColor = vec3(0.05);
-          // let baseContourColor = outputColor.rgb;
+          // let baseContourColor = vec3(0.05);
+          let baseContourColor = outputColor.rgb;
 
           let countourLines = select(baseContourColor, contourColor, fsInput.elevation > 0.0);
 
@@ -107,17 +126,18 @@ window.addEventListener('load', async () => {
           `,
         },
       },
-      uniforms: {
-        contourEffect: {
-          visibility: ['fragment'],
-          struct: {
-            maskSize: {
-              type: 'f32',
-              value: 0,
-            },
-          },
-        },
-      },
+      bindings: [contourBinding],
+      // uniforms: {
+      //   contourEffect: {
+      //     visibility: ['fragment'],
+      //     struct: {
+      //       maskSize: {
+      //         type: 'f32',
+      //         value: 0,
+      //       },
+      //     },
+      //   },
+      // },
     },
   })
 
@@ -158,19 +178,19 @@ window.addEventListener('load', async () => {
     pathToEverestMeshes.push(pathMesh)
 
     // degug paths positions
-    path.positions.forEach((position) => {
-      const debugMesh = terraFirma.addLitMesh({
-        geometry: sphereGeometry,
-        material: {
-          color: new Vec3(0, 1, 0),
-        },
-      })
-
-      debugMesh.scale.set(everestConfig.pathRadius * 1.25)
-      debugMesh.position.copy(position)
-
-      pathToEverestMeshes.push(debugMesh)
-    })
+    //     path.positions.forEach((position) => {
+    //       const debugMesh = terraFirma.addLitMesh({
+    //         geometry: sphereGeometry,
+    //         material: {
+    //           color: new Vec3(0, 1, 0),
+    //         },
+    //       })
+    //
+    //       debugMesh.scale.set(everestConfig.pathRadius * 1.25)
+    //       debugMesh.position.copy(position)
+    //
+    //       pathToEverestMeshes.push(debugMesh)
+    //     })
   })
 
   //   const toonShaderFs = /* wgsl */ `
@@ -242,15 +262,36 @@ window.addEventListener('load', async () => {
   //   },
   // })
 
-  const testPoints = [
-    {
-      latitude: 27.9812,
-      longitude: 86.92898,
-    },
-  ]
-  const testPathPoints = Promise.all(testPoints.map((point) => terraFirma.getPoint3DPosition(point))).then((points) => {
-    points.forEach((point) => console.log(`new Vec3(${point.x}, ${point.y}, ${point.z}),`))
-  })
+  const bwFs = `
+    struct VSOutput {
+      @builtin(position) position: vec4f,
+      @location(0) uv: vec2f,
+    };
+
+    @fragment fn main(fsInput: VSOutput) -> @location(0) vec4f {
+      var color: vec4f = textureSample(renderTexture, defaultSampler, fsInput.uv);
+      var grayscale: vec3f = vec3(color.r * 0.3 + color.g * 0.59 + color.b * 0.11);
+      return vec4(grayscale, color.a);
+    }
+    `
+
+  // const bwShaderPass = new ShaderPass(terraFirma.renderer, {
+  //   shaders: {
+  //     fragment: {
+  //       code: bwFs,
+  //     },
+  //   },
+  // })
+
+  // const testPoints = [
+  //   {
+  //     latitude: 27.9812,
+  //     longitude: 86.92898,
+  //   },
+  // ]
+  // const testPathPoints = Promise.all(testPoints.map((point) => terraFirma.getPoint3DPosition(point))).then((points) => {
+  //   points.forEach((point) => console.log(`new Vec3(${point.x}, ${point.y}, ${point.z}),`))
+  // })
 
   const gui = new GUI()
   //gui.close()
@@ -274,12 +315,17 @@ window.addEventListener('load', async () => {
     })
     .name('Show Everest route')
 
-  mapFolder
-    .add({ maskEffect: 0 }, 'maskEffect', 0, 1, 0.01)
-    .onChange((value) => {
-      terraFirma.tileMeshes.forEach((tileMesh) => (tileMesh.mesh.uniforms.contourEffect.maskSize.value = value))
-    })
+  const topographicLines = mapFolder.addFolder('Topographic lines effect')
+
+  topographicLines
+    .add(contourBinding.inputs.maskSize, 'value', 0, 1, 0.01)
+    // .onChange((value) => {
+    //   contourBinding.inputs.maskSize.value = value
+    //   // terraFirma.tileMeshes.forEach((tileMesh) => (tileMesh.mesh.uniforms.contourEffect.maskSize.value = value))
+    // })
     .name('Mask effect')
+
+  topographicLines.add(contourBinding.inputs.minorContourDistance, 'value', 10, 250, 5).name('Lines distances')
 
   const lightingFolder = mapFolder.addFolder('Lighting')
 

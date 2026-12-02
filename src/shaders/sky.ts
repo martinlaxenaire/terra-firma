@@ -269,11 +269,14 @@ export const skyFs = `
       let starVisibility = exp(-skyLuminance / 0.015);
       let starLayer = stars * starVisibility;
 
+      let coronaTint = mix(vec3f(0.85, 0.92, 1.0), vec3f(1.0), cameraEclipseVis);
+      let eclipseGlowAttenuation = mix(0.18, 1.0, pow(cameraEclipseVis, 1.2)) * coronaTint;
+
       // 1. Background celestial layer (Sun disc + stars) is OCCLUDED by the solid Moon disc (moon.a)
-      let occludedCelestial = mix(sun.disc + starLayer, moon.rgb, moon.a);
+      let occludedCelestial = mix(sun.disc + sun.glow * eclipseGlowAttenuation + starLayer, moon.rgb, moon.a);
 
       // 2. Solar glow / corona wraps around the dark Moon silhouette during totality!
-      let transmittedCelestial = (occludedCelestial + sun.glow) * skyPerspective.transmittance;
+      let transmittedCelestial = (occludedCelestial) * skyPerspective.transmittance;
 
       hdrColor += transmittedCelestial;
     }
