@@ -23,6 +23,7 @@ import { GeographicCoordinates } from '../types/geographic.js'
 import ElevationTileTexture from '../TileTextures/ElevationTileTexture.js'
 import SatelliteTileTexture from '../TileTextures/SatelliteTileTexture.js'
 import { analyzePointElevation } from '../utils/map.js'
+import { getCameraNadirLonLat } from '../utils/earth-coordinates.js'
 
 export interface POI extends GeographicCoordinates {
   name?: string
@@ -240,19 +241,59 @@ export default class TilesManager {
         // console.table(this.globeLOD.getStats().tilesByZoom)
         // console.log('Visible tiles:', visibleTiles)
         //
-
-        const currentTargetElevation = this.getCurrentTargetElevation()
-        this.terraFirma.controls?.setCurrentElevation(currentTargetElevation)
       },
     })
   }
 
-  getCurrentTargetElevation(): number | undefined {
+  async getCurrentTargetElevation(exactAltitude = true): Promise<number> {
     // center of screen
     this.raycaster.setFromNDCCoords(0, 0)
-    const centerTile = this.globeLOD.getClosestTileToTargetFromRay(this.raycaster.ray)
+    const centerTile = this.globeLOD.getClosestTileToTargetFromRay(
+      this.raycaster.ray,
+      this.globeLOD.visibleTiles,
+      exactAltitude,
+    )
 
-    return centerTile?.terrainMetadata?.max
+    if (!centerTile) return 0
+
+    if (!exactAltitude) {
+      return centerTile.terrainMetadata?.max ?? 0
+    }
+
+    const centerElevationRasterTile = await this.getElevationTile([
+      Math.floor(centerTile.x),
+      Math.floor(centerTile.y),
+      centerTile.z,
+    ])
+
+    return this.getTileAltitude([centerTile.x, centerTile.y, centerTile.z], centerElevationRasterTile, true)
+  }
+
+  async getCameraNadirElevation(): Promise<number> {
+    const belowPoint = getCameraNadirLonLat(this.renderer.camera.position)
+    const belowTile = tilebelt.pointToTileFraction(
+      belowPoint.longitude,
+      belowPoint.latitude,
+      this.zooms.max.elevation - 2,
+    )
+
+    const belowElevationRasterTile = await this.getElevationTile([
+      Math.floor(belowTile[0]),
+      Math.floor(belowTile[1]),
+      belowTile[2],
+    ])
+
+    return this.getTileAltitude(belowTile, belowElevationRasterTile, true)
+  }
+
+  updateControlsElevations() {
+    this.getCurrentTargetElevation().then((elevation) => {
+      this.terraFirma.controls?.setTargetElevation(elevation)
+    })
+
+    this.getCameraNadirElevation().then((elevation) => {
+      this.terraFirma.controls?.setMinimumElevation(elevation)
+    })
   }
 
   onElevationMetadataAvailable(tile: tilebelt.Tile, metadata: TileElevationMetadata) {
@@ -263,6 +304,7 @@ export default class TilesManager {
     this.globeCameraVisibility = new GlobeCameraVisibility(this.renderer.camera, {
       ...this.options.cameraVisibility,
       onUpdate: (result) => {
+        this.updateControlsElevations()
         this.globeLOD.update(result)
         const altitude = this.globeCameraVisibility.altitude
         this.options.onCameraUpdate(altitude)
@@ -337,6 +379,47 @@ export default class TilesManager {
     }
   }
 
+  async getElevationTile(tile: tilebelt.Tile): Promise<GetRasterTile | undefined> {
+    const sourceCache = tilesSourcesCache.getSource({ tile, type: 'elevation', provider: this.providers.elevation })
+
+    let rasterTile: GetRasterTile | undefined
+
+    if (sourceCache?.source) {
+      const cached = tilesElevationsCache.getSource(tile)
+
+      rasterTile = {
+        source: sourceCache.source,
+        metadata: cached,
+        valid: true,
+      }
+    }
+
+    if (!rasterTile?.source) {
+      rasterTile = await this.getValidElevationTile(tile)
+    }
+
+    return rasterTile
+  }
+
+  getTileAltitude(tile: tilebelt.Tile, rasterTile: GetRasterTile, exactAltitude = true): number {
+    if (exactAltitude) {
+      const fraction: tilebelt.Tile = [tile[0] % 1, tile[1] % 1, tile[2]]
+
+      if (rasterTile.source) {
+        const pointElevation = analyzePointElevation(rasterTile.source, fraction, this.providers.elevation.encoding)
+        if (pointElevation >= 0) {
+          return pointElevation
+        } else {
+          return rasterTile.metadata?.max ?? 0
+        }
+      }
+
+      return 0
+    } else {
+      return rasterTile.metadata?.max ?? 0
+    }
+  }
+
   async getPointAltitude(
     point: GeographicCoordinates = {
       latitude: 0,
@@ -349,21 +432,7 @@ export default class TilesManager {
     const cached = tilesElevationsCache.getSource(tile)
     if (cached !== undefined && !exactAltitude) return cached.max
 
-    const sourceCache = tilesSourcesCache.getSource({ tile, type: 'elevation', provider: this.providers.elevation })
-
-    let rasterTile: GetRasterTile | undefined
-
-    if (sourceCache?.source) {
-      rasterTile = {
-        source: sourceCache.source,
-        metadata: cached,
-        valid: true,
-      }
-    }
-
-    if (!rasterTile?.source) {
-      rasterTile = await this.getValidElevationTile(tile)
-    }
+    const rasterTile = await this.getElevationTile(tile)
 
     if (rasterTile) {
       if (rasterTile.metadata) {
@@ -374,16 +443,7 @@ export default class TilesManager {
         const tileFraction = tilebelt.pointToTileFraction(point.longitude, point.latitude, this.zooms.max.elevation - 2)
         const fraction: tilebelt.Tile = [tileFraction[0] - tile[0], tileFraction[1] - tile[1], tile[2]]
 
-        if (rasterTile.source) {
-          const pointElevation = analyzePointElevation(rasterTile.source, fraction, this.providers.elevation.encoding)
-          if (pointElevation >= 0) {
-            return pointElevation
-          } else {
-            return rasterTile.metadata?.max ?? 0
-          }
-        }
-
-        return 0
+        return this.getTileAltitude(fraction, rasterTile, true)
       } else {
         return rasterTile.metadata?.max ?? 0
       }
@@ -426,6 +486,8 @@ export default class TilesManager {
   }
 
   onIdle() {
+    this.updateControlsElevations()
+
     console.log('QUEUE finished', this.getStats())
     this.options.onIdle?.()
   }

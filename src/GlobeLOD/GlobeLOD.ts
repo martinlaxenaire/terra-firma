@@ -4,9 +4,10 @@ import { getTileKey } from '../utils/map.js'
 
 import type { GlobeVisibilityResult } from '../GlobeCameraVisibility/GlobeCameraVisibility.js'
 import type { TileElevationMetadata } from '../caches/tiles-elevations-cache.js'
-import { mercatorToGlobeLatitude } from '../utils/earth-coordinates.js'
-import { DEG2RAD, EARTH_RADIUS } from '../config/constants.js'
+import { globeToMercatorLatitude, mercatorToGlobeLatitude } from '../utils/earth-coordinates.js'
+import { DEG2RAD, EARTH_RADIUS, RAD2DEG } from '../config/constants.js'
 import { smoothstep } from '../utils/maths.js'
+import { GeographicCoordinates } from '../types/geographic.js'
 
 export interface GlobeTileBounds {
   west: number
@@ -557,15 +558,15 @@ export class GlobeLOD {
     origin: Vec3,
     direction: Vec3,
     visibleTiles: GlobeTile[] = this.visibleTiles,
+    fractional = false,
   ): GlobeTile | undefined {
-    let closestTile: GlobeTile | undefined
-    let closestDistance = Infinity
+    // 1. Collect all visible tiles whose bounding sphere intersects the ray, sorted nearest-first
+    const hits: { tile: GlobeTile; distance: number }[] = []
 
     for (const tile of visibleTiles) {
       const center = tile.terrainBoundingCenter
       const radius = tile.terrainBoundingRadius
 
-      // Vector from the sphere center to the ray origin.
       const mx = origin.x - center.x
       const my = origin.y - center.y
       const mz = origin.z - center.z
@@ -573,39 +574,110 @@ export class GlobeLOD {
       const b = mx * direction.x + my * direction.y + mz * direction.z
       const c = mx * mx + my * my + mz * mz - radius * radius
 
-      // If the ray starts inside the bounding sphere, its entry distance is 0.
       if (c <= 0) {
-        if (closestDistance > 0) {
-          closestDistance = 0
-          closestTile = tile
-        }
-
+        hits.push({ tile, distance: 0 })
         continue
       }
 
-      // Ray-sphere intersection.
       const discriminant = b * b - c
-
       if (discriminant < 0) continue
 
       const distance = -b - Math.sqrt(discriminant)
-
-      // Ignore intersections behind the camera.
       if (distance < 0) continue
 
-      if (distance < closestDistance) {
-        closestDistance = distance
-        closestTile = tile
+      hits.push({ tile, distance })
+    }
+
+    if (hits.length === 0) return undefined
+
+    hits.sort((a, b) => a.distance - b.distance)
+
+    if (!fractional) {
+      return hits[0].tile
+    }
+
+    // Helper: Intersect ray with sphere at tile's average elevation and return fractional tile
+    const getFractionalHit = (tile: GlobeTile, fallbackDist: number) => {
+      const hitElevation = tile.terrainMetadata?.max ?? 0
+      const hitRadius = this.earthRadius + hitElevation
+
+      const bGlobe = origin.x * direction.x + origin.y * direction.y + origin.z * direction.z
+      const cGlobe = origin.lengthSq() - hitRadius * hitRadius
+      const discGlobe = bGlobe * bGlobe - cGlobe
+
+      const tHit = discGlobe >= 0 ? Math.max(0, -bGlobe - Math.sqrt(discGlobe)) : fallbackDist
+
+      const hitPoint = new Vec3(
+        origin.x + direction.x * tHit,
+        origin.y + direction.y * tHit,
+        origin.z + direction.z * tHit,
+      )
+
+      const r = Math.hypot(hitPoint.x, hitPoint.y, hitPoint.z)
+      const lon = Math.atan2(hitPoint.x, hitPoint.z) // [-PI, PI]
+      const lat = Math.asin(Math.max(-1, Math.min(1, hitPoint.y / r))) // [-PI/2, PI/2]
+      const mercatorLat = globeToMercatorLatitude(lat)
+
+      const n = Math.pow(2, tile.z)
+      const fx = ((lon + Math.PI) / (2 * Math.PI)) * n
+      const fy = (1 - Math.log(Math.tan(Math.PI / 4 + mercatorLat / 2)) / Math.PI) * 0.5 * n
+
+      return [fx, fy, tile.z]
+    }
+
+    // 2. Find the nearest intersected tile whose exact geographic bounds contain the ray hit
+    for (const { tile, distance } of hits) {
+      const frac = getFractionalHit(tile, distance)
+      const [fx, fy] = frac
+
+      if (fx >= tile.x && fx < tile.x + 1 && fy >= tile.y && fy < tile.y + 1) {
+        const globeTile = this.tileCache.get(getTileKey([Math.floor(frac[0]), Math.floor(frac[0]), frac[2]]))
+
+        if (globeTile) {
+          return {
+            ...globeTile,
+            x: frac[0],
+            y: frac[1],
+            z: frac[2],
+          }
+        }
       }
     }
 
-    return closestTile
+    // 3. Grazing-angle fallback: if terrain relief shifted the ray slightly outside all hit tile bounds,
+    // use the closest bounding-sphere hit and clamp fractional coordinates to its [x, x+1), [y, y+1) bounds
+    const closest = hits[0]
+
+    const [fx, fy, z] = getFractionalHit(closest.tile, closest.distance)
+    const eps = 1e-6
+
+    const selectedTile = [
+      Math.max(closest.tile.x, Math.min(closest.tile.x + 1 - eps, fx)),
+      Math.max(closest.tile.y, Math.min(closest.tile.y + 1 - eps, fy)),
+      z,
+    ] as tilebelt.Tile
+
+    const globeTile = this.tileCache.get(
+      getTileKey([Math.floor(selectedTile[0]), Math.floor(selectedTile[1]), selectedTile[2]]),
+    )
+
+    if (globeTile) {
+      return {
+        ...globeTile,
+        x: selectedTile[0],
+        y: selectedTile[1],
+        z: selectedTile[2],
+      }
+    }
+
+    return undefined
   }
 
   getClosestTileToTarget(
     cameraPosition: Vec3,
     target: Vec3,
     visibleTiles: GlobeTile[] = this.visibleTiles,
+    fractional = false,
   ): GlobeTile | undefined {
     const direction = target.clone().sub(cameraPosition)
 
@@ -616,16 +688,22 @@ export class GlobeLOD {
     // Normalize the ray direction.
     direction.normalize()
 
-    return this.#getClosestTileFromOriginDirection(cameraPosition, direction, visibleTiles)
+    return this.#getClosestTileFromOriginDirection(cameraPosition, direction, visibleTiles, fractional)
   }
 
   getClosestTileToTargetFromRay(
     ray: Raycaster['ray'],
     visibleTiles: GlobeTile[] = this.visibleTiles,
+    fractional = false,
   ): GlobeTile | undefined {
     const { origin, direction } = ray
 
-    return this.#getClosestTileFromOriginDirection(origin, direction.clone().multiplyScalar(-1), visibleTiles)
+    return this.#getClosestTileFromOriginDirection(
+      origin,
+      direction.clone().multiplyScalar(-1),
+      visibleTiles,
+      fractional,
+    )
   }
 
   getClosestTileFromCamera(cameraPosition: Vec3, visibleTiles: GlobeTile[] = this.visibleTiles): GlobeTile | undefined {
@@ -759,14 +837,31 @@ export class GlobeLOD {
    * - longitude 90° east is +X
    */
   private lonLatToECEF(longitude: number, latitude: number, radius = this.earthRadius): Vec3 {
-    const lon = (longitude * Math.PI) / 180
+    const lon = longitude * DEG2RAD
 
-    const mercatorLat = (latitude * Math.PI) / 180
+    const mercatorLat = latitude * DEG2RAD
     const lat = mercatorToGlobeLatitude(mercatorLat)
 
     const cosLat = Math.cos(lat)
 
     return new Vec3(radius * cosLat * Math.sin(lon), radius * Math.sin(lat), radius * cosLat * Math.cos(lon))
+  }
+
+  private ecefToLonLat(point: Vec3): GeographicCoordinates {
+    const r = Math.hypot(point.x, point.y, point.z)
+    if (r === 0) return { longitude: 0, latitude: 0 }
+
+    // Matches your convention: +Y = North, +Z = 0° Lon, +X = 90° E
+    const lonRad = Math.atan2(point.x, point.z)
+    const globeLatRad = Math.asin(Math.max(-1, Math.min(1, point.y / r)))
+
+    // Invert mercatorToGlobeLatitude(mercatorLat) -> mercatorLat
+    let mercatorLatRad = globeToMercatorLatitude(globeLatRad)
+
+    return {
+      longitude: lonRad * RAD2DEG,
+      latitude: mercatorLatRad * RAD2DEG,
+    }
   }
 
   private isBehindHorizon(center: Vec3, radius: number, cameraPosition: Vec3): boolean {

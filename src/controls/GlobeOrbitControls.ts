@@ -86,6 +86,7 @@ export class GlobeOrbitControls {
   #pinchDist = 0
   /** Current target estimated elevation. */
   targetElevation = 0
+  minimumElevation = 0
 
   enableRotate!: boolean
   minPolarAngle!: number
@@ -548,14 +549,18 @@ export class GlobeOrbitControls {
     this.#quaternion.setFromUnitVectors(WORLD_UP, this.up)
     this.#offset.applyQuat(this.#quaternion)
 
-    this.camera.position.copy(this.target).add(this.#offset)
+    tempVec3.copy(this.target).add(this.#offset)
 
-    tempVec3.crossVectors(this.target, this.camera.position)
-    const useDefaultUp = tempVec3.lengthSq() < EPSILON
+    if (tempVec3.distance(this.globeTarget) - EARTH_RADIUS >= this.minimumElevation + this.minZoom) {
+      this.camera.position.copy(tempVec3)
 
-    this.camera.lookAt(this.target, useDefaultUp ? null : this.up)
+      tempVec3.crossVectors(this.target, this.camera.position)
+      const useDefaultUp = tempVec3.lengthSq() < EPSILON
 
-    this.#setDistanceSensitivity()
+      this.camera.lookAt(this.target, useDefaultUp ? null : this.up)
+
+      this.#setDistanceSensitivity()
+    }
   }
 
   /**
@@ -583,9 +588,13 @@ export class GlobeOrbitControls {
     this.#isUpdatingTarget = false
   }
 
-  setCurrentElevation(elevation: number | undefined) {
+  setTargetElevation(elevation: number | undefined) {
     if (elevation === undefined) return
     this.targetElevation = elevation
+  }
+
+  setMinimumElevation(elevation: number) {
+    this.minimumElevation = elevation
   }
 
   /**

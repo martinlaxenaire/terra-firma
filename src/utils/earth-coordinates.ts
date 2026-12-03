@@ -252,6 +252,35 @@ export function getTileTransform(tile: tilebelt.Tile, elevation = 0, radius = EA
 }
 
 /**
+ * Returns the geographic latitude and longitude (in degrees) of the point
+ * on Earth directly beneath the camera (closest point to Earth's center).
+ *
+ * Coordinate Convention:
+ * +Y = North Pole (90° N)
+ * +Z = Prime Meridian (0° E)
+ * +X = 90° East
+ */
+export function getCameraNadirLonLat(cameraPosition: Vec3): GeographicCoordinates {
+  const r = Math.hypot(cameraPosition.x, cameraPosition.y, cameraPosition.z)
+  if (r === 0) return { longitude: 0, latitude: 0 }
+
+  // Longitude in radians [-PI, PI] -> degrees [-180, 180]
+  const lonRad = Math.atan2(cameraPosition.x, cameraPosition.z)
+
+  // Spherical globe latitude in radians [-PI/2, PI/2]
+  const globeLatRad = Math.asin(Math.max(-1, Math.min(1, cameraPosition.y / r)))
+
+  // Invert your custom polar transition if above POLAR_TRANSITION_START
+  // so the returned latitude matches Web Mercator / GPS coordinates near the poles
+  const mercatorLatRad = globeToMercatorLatitude(globeLatRad)
+
+  return {
+    longitude: lonRad * RAD2DEG,
+    latitude: mercatorLatRad * RAD2DEG,
+  }
+}
+
+/**
  * Convert Mercator latitude into spherical latitude.
  * Must match the WGSL implementation.
  */
